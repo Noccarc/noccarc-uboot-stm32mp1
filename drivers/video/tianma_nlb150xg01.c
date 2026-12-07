@@ -237,7 +237,8 @@
 				 REG_RC_LVDS_PLL_HS_CLK_SRC_DPHY);     //0a
 		dm_i2c_reg_write(dev1, REG_DSI_CLK,
 				 REG_DSI_CLK_CHA_DSI_CLK_RANGE(dsi_clk_range)); //12
-		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK, 0x28);   //0b  DSI_CLK / 6
+		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK,
+				 REG_RC_DSI_CLK_DSI_CLK_DIVIDER(6)); /* 0x0B: DSI clock / 6 = pixel clock */
 		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);    //0d
 		/* Set number of DSI lanes and LVDS link config. */
 		dm_i2c_reg_write(dev1, REG_DSI_LANE, 0x30);     //10
@@ -288,7 +289,8 @@
 			mdelay(1);
 			val=0;
 			val = dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL);
-			if(val & 0x80 == 0x80)
+			if ((val & REG_RC_LVDS_PLL_PLL_EN_STAT) ==
+			    REG_RC_LVDS_PLL_PLL_EN_STAT)
 			{
 				pll_en_flag = true;
 				break;
@@ -306,16 +308,13 @@
 		/* Trigger reset after CSR register update. */
 		dm_i2c_reg_write(dev1, REG_RC_RESET, 0x01);
 		mdelay(10);
-		log_info("tianma: %d (attach) failed to lock PLL \n",dm_i2c_reg_read(dev1, REG_LVDS_FMT));
+		log_info("tianma: LVDS format 0x%02x\n",
+			 dm_i2c_reg_read(dev1, REG_LVDS_FMT));
 		/* Clear all errors that got asserted during initialization. */
 		val=0;
 		val = dm_i2c_reg_read(dev1, REG_IRQ_STAT);
 		dm_i2c_reg_write(dev1, REG_IRQ_STAT, val);
-		while (1);
-		{
-			/* code */
-		}
-		
+
 		return 0;
 	}
 
