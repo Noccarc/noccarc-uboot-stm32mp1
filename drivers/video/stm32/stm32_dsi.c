@@ -283,8 +283,14 @@ static int dsi_get_lane_mbps(void *priv_data, struct display_timing *timings,
 	/* Compute requested pll out */
 	bpp = mipi_dsi_pixel_format_to_bpp(format);
 	pll_out_khz = (timings->pixelclock.typ / 1000) * bpp / lanes;
-	/* Add 20% to pll out to be higher than pixel bw (burst mode only) */
-	pll_out_khz = (pll_out_khz * 12) / 10;
+	/*
+	 * Add 20% to pll out to be higher than pixel bw (burst mode only).
+	 * Non-burst modes must run at the exact pixel bandwidth, because
+	 * sinks like the SN65DSI83 derive their pixel clock from the DSI
+	 * clock with a fixed integer divider.
+	 */
+	if (device->mode_flags & MIPI_DSI_MODE_VIDEO_BURST)
+		pll_out_khz = (pll_out_khz * 12) / 10;
 	if (pll_out_khz > dsi->lane_max_kbps) {
 		pll_out_khz = dsi->lane_max_kbps;
 		dev_warn(dev, "Warning max phy mbps is used\n");

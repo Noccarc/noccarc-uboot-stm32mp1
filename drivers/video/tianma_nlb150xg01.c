@@ -195,21 +195,49 @@
 		bool pll_en_flag = false;
 		u32 hback_porch, hsync_len, hfront_porch, hactive, htime1, htime2;
 		u32 vback_porch, vsync_len, vfront_porch, vactive, vtime1, vtime2;
+		u32 pixclk_khz, lvds_range, dsi_clk_range;
 
-		ret1 = i2c_get_chip_for_busnum(3, 0x2c,
+		ret1 =i2c_get_chip_for_busnum(3, 0x2c,
 						  1, &dev1);
 		if (ret1) {
 			log_info("driver %s: Cannot find udev for a bus %d\n", __func__,
 				   3);
 			return ret1;
 		}
+		/*
+		 * Use the pixel clock the RCC really delivers (PLL4Q), exactly as
+		 * Linux does with adjusted_mode->clock. 65 MHz is requested but
+		 * PLL4 (528 MHz) gives 528/9 = 58.667 MHz.
+		 */
+		{
+			struct clk px_clk;
+
+			pixclk_khz = default_timing.pixelclock.typ / 1000;
+			if (device && !clk_get_by_name(device->dev, "px_clk", &px_clk)) {
+				ulong rate = clk_get_rate(&px_clk);
+
+				if (rate && rate != -EINVAL)
+					pixclk_khz = rate / 1000;
+			}
+		}
+
+		/* Same formulas as Linux ti-sn65dsi83.c (24 bpp, 2 lanes, single link) */
+		lvds_range = (pixclk_khz - 12500) / 25000;                 /* 0x0A[3:1] */
+		dsi_clk_range = DIV_ROUND_UP(clamp(pixclk_khz * 24 / 2 / 2,
+						   40000U, 500000U), 5000U);   /* 0x12 */
+		log_info("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",
+			 pixclk_khz, lvds_range, dsi_clk_range);
+
 		mdelay(100);
 		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);   //0d
 		mdelay(1);
 		/* Reference clock derived from DSI link clock. */
-		dm_i2c_reg_write(dev1, REG_RC_LVDS_PLL, 0x05);  //0a
-		dm_i2c_reg_write(dev1, REG_DSI_CLK, 0x50);      //12
-		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK, 0x28);   //0b
+		dm_i2c_reg_write(dev1, REG_RC_LVDS_PLL,
+				 REG_RC_LVDS_PLL_LVDS_CLK_RANGE(lvds_range) |
+				 REG_RC_LVDS_PLL_HS_CLK_SRC_DPHY);     //0a
+		dm_i2c_reg_write(dev1, REG_DSI_CLK,
+				 REG_DSI_CLK_CHA_DSI_CLK_RANGE(dsi_clk_range)); //12
+		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK, 0x28);   //0b  DSI_CLK / 6
 		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);    //0d
 		/* Set number of DSI lanes and LVDS link config. */
 		dm_i2c_reg_write(dev1, REG_DSI_LANE, 0x30);     //10
@@ -239,7 +267,7 @@
 		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_LOW, (u8)(vactive&0xff));         //24
 		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_HIGH, (u8)((vactive>>8)&0xff));   //25
 		/* 32 + 1 pixel clock to ensure proper operation */
-		dm_i2c_reg_write(dev1, REG_VID_CHA_SYNC_DELAY_LOW, 0xff);               //28
+		dm_i2c_reg_write(dev1, REG_VID_CHA_SYNC_DELAY_LOW, 32 + 1);             //28
 		dm_i2c_reg_write(dev1, REG_VID_CHA_SYNC_DELAY_HIGH, 0x00);              //29
 		dm_i2c_reg_write(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_LOW, (u8)(hsync_len&0xff));             //2c
 		dm_i2c_reg_write(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_HIGH, (u8)((hsync_len>>8)&0xff));       //2d
@@ -325,7 +353,7 @@
 		return 0;
 	}
 
-	static int otm8009a_panel_ofdata_to_platdata(struct udevicotm8009a_panel_ofdata_to_platdatae *dev)
+	static int otm8009a_panel_ofdata_to_platdata(struct udevice *dev)
 	{
 		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
 		int ret;
@@ -439,7 +467,12 @@
 		/* fill characteristics of DSI data link */
 		plat->lanes = 2;
 		plat->format = MIPI_DSI_FMT_RGB888;
-		plat->mode_flags = MIPI_DSI_MODE_VIDEO_BURST ;
+		/*
+		 * Non-burst with sync pulses, same as Linux: the DSI link runs at
+		 * exactly pixclk * 24 / 2 lanes, so the SN65DSI83 (DSI_CLK / 6)
+		 * outputs LVDS at the real pixel clock instead of +20%.
+		 */
+		plat->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE;
 
 		return 0;
 	}
