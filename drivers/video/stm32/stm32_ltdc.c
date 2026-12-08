@@ -357,8 +357,11 @@ static int stm32_ltdc_probe(struct udevice *dev)
 		return ret;
 	}
 
+	printf("stm32_ltdc: probe start\n");
+
 	ret = uclass_first_device_err(UCLASS_PANEL, &panel);
 	if (ret) {
+		printf("stm32_ltdc: panel device error %d\n", ret);
 		if (ret != -ENODEV)
 			dev_err(dev, "panel device error %d\n", ret);
 		return ret;

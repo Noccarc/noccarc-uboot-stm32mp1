@@ -28,6 +28,7 @@
 #include <reset.h>
 #include <syscon.h>
 #include <usb.h>
+#include <video.h>
 #include <watchdog.h>
 #include <asm/io.h>
 #include <asm/gpio.h>
@@ -684,6 +685,23 @@ int board_late_init(void)
 	char buf[10];
 	char dtb_name[256];
 	int buf_len;
+
+	/*
+	 * Noccarc: with CONFIG_SYS_CONSOLE_IS_IN_ENV and stdout=serial
+	 * (saved env), stdio never probes UCLASS_VIDEO, so LTDC/DSI/panel
+	 * never run and the SN65DSI83 stays at POR defaults. Force one
+	 * video probe here so the splash path always programs the bridge.
+	 */
+	if (IS_ENABLED(CONFIG_DM_VIDEO)) {
+		struct udevice *vdev = NULL;
+
+		ret = uclass_first_device_err(UCLASS_VIDEO, &vdev);
+		if (ret)
+			printf("stm32mp1: video probe FAILED (%d)\n", ret);
+		else
+			printf("stm32mp1: video probe ok (%s)\n",
+			       vdev->name);
+	}
 
 	if (IS_ENABLED(CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG)) {
 		fdt_compat = fdt_getprop(gd->fdt_blob, 0, "compatible",
