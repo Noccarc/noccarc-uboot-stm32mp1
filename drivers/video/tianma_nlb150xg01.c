@@ -186,6 +186,12 @@
 		.vfront_porch.typ = 3,
 		.vsync_len.typ = 6,
 		.vback_porch.typ = 29,
+		/*
+		 * Noccarc: same as the Linux mode (NHSYNC | NVSYNC, DE high).
+		 * Without flags, stm32_ltdc.c drives HS, VS and DE active LOW.
+		 */
+		.flags = DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW |
+			 DISPLAY_FLAGS_DE_HIGH,
 	};
 
 

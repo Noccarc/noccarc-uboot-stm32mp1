@@ -539,10 +539,21 @@ static void dw_mipi_dsi_dpi_config(struct dw_mipi_dsi *dsi,
 		break;
 	}
 
-	if (device->mode_flags & DISPLAY_FLAGS_VSYNC_HIGH)
+	/*
+	 * Noccarc: the old code tested the MIPI DSI mode_flags against
+	 * DISPLAY_FLAGS_* bits (and with inverted meaning). With
+	 * MIPI_DSI_MODE_VIDEO_BURST (BIT 1 = DISPLAY_FLAGS_HSYNC_HIGH) it
+	 * happened to select HSYNC active low; with VIDEO | SYNC_PULSE it
+	 * selected active high, which no longer matched the LTDC. Use the
+	 * display timing flags, the same ones stm32_ltdc.c uses, so the LTDC
+	 * output and the DSI host DPI input always agree.
+	 */
+	if (timings->flags & DISPLAY_FLAGS_VSYNC_LOW)
 		val |= VSYNC_ACTIVE_LOW;
-	if (device->mode_flags & DISPLAY_FLAGS_HSYNC_HIGH)
+	if (timings->flags & DISPLAY_FLAGS_HSYNC_LOW)
 		val |= HSYNC_ACTIVE_LOW;
+	if (timings->flags & DISPLAY_FLAGS_DE_LOW)
+		val |= DATAEN_ACTIVE_LOW;
 
 	dsi_write(dsi, DSI_DPI_VCID, DPI_VCID(dsi->channel));
 	dsi_write(dsi, DSI_DPI_COLOR_CODING, color);
