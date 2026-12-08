@@ -98,10 +98,16 @@
 		mmc1    = &sdmmc2;
 	};
 
+	/*
+	 * Noccarc: GPIOs used by the tianma,nlb150xg01 U-Boot panel driver
+	 * (noccarc-uboot-stm32mp1, v730i_som_1V2 37abec0 onwards).
+	 * backlight-gpios: PE15 = BACKLITE_EN, switches panel VDD (Q2/Q1)
+	 *                  AND the panel backlight enable (J2 pin 32).
+	 */
 	config {
-		backlight-gpios = <&gpioe 15 GPIO_ACTIVE_HIGH>; // Backlight enable GPIO
-		lvds-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;      // SN65DSI83 enable GPIO
-		pwm-gpios = <&gpiof 8 GPIO_ACTIVE_HIGH>;        // Optional: GPIO controlling PWM pin
+		backlight-gpios = <&gpioe 15 GPIO_ACTIVE_HIGH>;	/* panel VDD + BL enable */
+		lvds-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;	/* SN65DSI83 EN */
+		pwm-gpios = <&gpiof 8 GPIO_ACTIVE_HIGH>;	/* LED_PWM as GPIO */
 	};
 
     led{
@@ -191,7 +197,13 @@
 		enable-gpios = <&gpioe 15 GPIO_ACTIVE_HIGH>; // Backlight control
 		brightness-levels = <0 127>;
 		default-brightness-level = <100>;
-		status = "okay";
+		/*
+		 * Noccarc: disabled. PE15 (panel VDD + backlight enable) and PF8
+		 * are driven by the panel driver from /config (backlight-gpios,
+		 * pwm-gpios). If this node probes, it drives PE15 high early and
+		 * panel VDD comes on ~1 s before LVDS (measured).
+		 */
+		status = "disabled";
 	};
 	
 	usb_phy_tuning:usb-phy-tuning{
@@ -422,7 +434,7 @@
 // };
 
 &timers13 {
-    status = "okay";
+    status = "disabled";	/* Noccarc: PF8 is driven as GPIO (/config pwm-gpios) in U-Boot */
 
     pwm13: pwm {
         pinctrl-names = "default", "sleep";
@@ -512,10 +524,9 @@
 	panel@0 {
 		compatible = "tianma,nlb150xg01";
 		reg = <0>;
-		enable-gpios = <&gpiob 10 GPIO_ACTIVE_HIGH>;
 		power-supply = <&vdd>;
-		backlight = <&backlight>;
-		pwms = <&pwm13 0 500000>; // PWM for brightness (PF8, TIM13_CH1)
+		/* Noccarc: EN (PB10), PE15 and PF8 come from /config */
+		//pwms = <&pwm13>;
 		status = "okay";
 		port {
 			panel_in: endpoint {
