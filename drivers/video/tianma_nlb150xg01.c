@@ -172,11 +172,12 @@
 
 	static const struct display_timing default_timing = {
 		/*
-		 * 65 MHz requested; PLL4_Q gives 528/9 = 58.67 MHz. The DSI lane rate
-		 * and the SN65 setup use the real px_clk rate (stm32_dsi.c and
-		 * otm8009a_init_sequence()), so LVDS = LTDC = 58.67 MHz.
+		 * Noccarc: PLL4 VCO is 594 MHz (clk dump: PLL4_Q 66, R 74.25 MHz).
+		 * 66 MHz = 594/9 exactly: LTDC 66 MHz, DSI lane 792 Mbps (exact),
+		 * SN65 LVDS = DSI/6 = 66 MHz. 65 MHz gave 594/10 = 59.4 MHz and a
+		 * lane rate the DSI PLL cannot hit exactly.
 		 */
-		.pixelclock.typ = 65000000,
+		.pixelclock.typ = 66000000,
 		.hactive.typ = 1024,
 		.hfront_porch.typ = 24,
 		.hsync_len.typ = 136,
@@ -228,7 +229,7 @@
 
 		/* Same formulas as Linux ti-sn65dsi83.c (24 bpp, 2 lanes, single link) */
 		lvds_range = (pixclk_khz - 12500) / 25000;                 /* 0x0A[3:1] */
-		/* Noccarc: TI table is floor(DSI_CLK / 5 MHz): 352 MHz -> 0x46 (350..355) */
+		/* Noccarc: TI table is floor(DSI_CLK / 5 MHz): 396 MHz -> 0x4F (395..400) */
 		dsi_clk_range = clamp(pixclk_khz * 24 / 2 / 2,
 				      40000U, 500000U) / 5000U;   /* 0x12 */
 		log_info("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",

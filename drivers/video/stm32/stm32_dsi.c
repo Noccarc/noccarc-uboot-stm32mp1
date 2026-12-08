@@ -411,16 +411,25 @@ static int stm32_dsi_set_backlight(struct udevice *dev, int percent)
 	struct stm32_dsi_priv *priv = dev_get_priv(dev);
 	int ret;
 
+	/*
+	 * Noccarc: enable the DSI host (video mode, clock lane in HS) BEFORE
+	 * the panel. The SN65DSI83 takes its PLL reference from the DSI HS
+	 * clock (HS_CLK_SRC = D-PHY), and TI requires the DSI clock to run
+	 * before EN goes high. In command mode U-Boot leaves the clock lane
+	 * in LP (DSI_LPCLK_CTRL = 0), so the SN65 PLL could never lock and
+	 * otm8009a_init_sequence() failed with "failed to lock PLL".
+	 * Linux keeps the clock in HS from mode_set, so it never hit this.
+	 */
+	ret = dsi_host_enable(priv->dsi_host);
+	if (ret) {
+		dev_err(dev, "failed to enable mipi dsi host\n");
+		return ret;
+	}
+
 	ret = panel_enable_backlight(priv->panel);
 	if (ret) {
 		dev_err(dev, "panel %s enable backlight error %d\n",
 			priv->panel->name, ret);
-		return ret;
-	}
-
-	ret = dsi_host_enable(priv->dsi_host);
-	if (ret) {
-		dev_err(dev, "failed to enable mipi dsi host\n");
 		return ret;
 	}
 
