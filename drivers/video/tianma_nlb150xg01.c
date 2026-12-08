@@ -195,32 +195,110 @@
 	};
 
 
+	/*
+	 * SN65DSI83 sits on the same controller as the STPMIC (hardware i2c4).
+	 * Board alias i2c3 = &i2c4; also scan bus numbers so a missing alias
+	 * cannot leave the bridge at factory CSR defaults.
+	 */
+	static int sn65_get_i2c(struct udevice **devp)
+	{
+		struct udevice *chip;
+		int ret, busnum;
+
+		/* Prefer the aliased bus used by `i2c dev 3`. */
+		ret = i2c_get_chip_for_busnum(3, 0x2c, 1, &chip);
+		if (!ret) {
+			*devp = chip;
+			return 0;
+		}
+
+		for (busnum = 0; busnum < 8; busnum++) {
+			if (busnum == 3)
+				continue;
+			ret = i2c_get_chip_for_busnum(busnum, 0x2c, 1, &chip);
+			if (!ret) {
+				*devp = chip;
+				log_info("tianma: SN65DSI83 on i2c bus %d\n",
+					 busnum);
+				return 0;
+			}
+		}
+
+		log_info("tianma: SN65DSI83 not found on any i2c bus\n");
+		return -ENODEV;
+	}
+
+	static int sn65_wr(struct udevice *chip, uint reg, uint val)
+	{
+		int ret, rb;
+
+		ret = dm_i2c_reg_write(chip, reg, val);
+		if (ret) {
+			log_info("tianma: I2C write 0x%02x=0x%02x failed (%d)\n",
+				 reg, val, ret);
+			return ret;
+		}
+
+		/* Soft-reset is write-only and self-clearing — do not read back. */
+		if (reg == REG_RC_RESET)
+			return 0;
+
+		rb = dm_i2c_reg_read(chip, reg);
+		if (rb < 0) {
+			log_info("tianma: I2C readback 0x%02x failed (%d)\n",
+				 reg, rb);
+			return rb;
+		}
+
+		/*
+		 * 0x0A bit7 is PLL_EN_STAT (RO). Mask it when checking the
+		 * value we programmed into bits [3:0].
+		 */
+		if (reg == REG_RC_LVDS_PLL) {
+			if ((rb & 0x0f) != (val & 0x0f)) {
+				log_info("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
+					 reg, val, rb);
+				return -EIO;
+			}
+			return 0;
+		}
+
+		if (rb != val) {
+			log_info("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
+				 reg, val, rb);
+			return -EIO;
+		}
+
+		return 0;
+	}
+
 	static int otm8009a_init_sequence(struct udevice *dev)
 	{
 		struct mipi_dsi_panel_plat *plat = dev_get_platdata(dev);
 		struct mipi_dsi_device *device = plat->device;
-		uchar ret;
 		struct udevice *dev1;
-		int ret1;
-		
-		u8 val=0,i=0,k=0;
+		int ret1, i, val;
 		bool pll_en_flag = false;
-		u32 hback_porch, hsync_len, hfront_porch, hactive, htime1, htime2;
-		u32 vback_porch, vsync_len, vfront_porch, vactive, vtime1, vtime2;
+		u32 hback_porch, hsync_len, hfront_porch, hactive;
+		u32 vback_porch, vsync_len, vfront_porch, vactive;
 		u32 pixclk_khz, lvds_range, dsi_clk_range;
 
-		ret1 =i2c_get_chip_for_busnum(3, 0x2c,
-						  1, &dev1);
-		if (ret1) {
-			log_info("driver %s: Cannot find udev for a bus %d\n", __func__,
-				   3);
-			return ret1;
-		}
 		/*
-		 * Use the pixel clock the RCC really delivers (PLL4Q), exactly as
-		 * Linux does with adjusted_mode->clock. 65 MHz is requested but
-		 * PLL4 (528 MHz) gives 528/9 = 58.667 MHz.
+		 * EN was just asserted; TI requires >= 10 ms before I2C.
+		 * Retry — a single early probe leaves the chip at POR defaults
+		 * (0x0A=0x0A, 0x10=0x3E, 0x18=0x70, video CSRs 0), which matches
+		 * the broken U-Boot-only dump while Linux still works.
 		 */
+		ret1 = -ENODEV;
+		for (i = 0; i < 5; i++) {
+			ret1 = sn65_get_i2c(&dev1);
+			if (!ret1)
+				break;
+			mdelay(10);
+		}
+		if (ret1)
+			return ret1;
+
 		{
 			struct clk px_clk;
 
@@ -228,7 +306,7 @@
 			if (device && !clk_get_by_name(device->dev, "px_clk", &px_clk)) {
 				ulong rate = clk_get_rate(&px_clk);
 
-				if (rate && rate != -EINVAL)
+				if (rate && rate != -ENOSYS && rate != -EINVAL)
 					pixclk_khz = rate / 1000;
 			}
 		}
@@ -241,98 +319,165 @@
 		log_info("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",
 			 pixclk_khz, lvds_range, dsi_clk_range);
 
-		/* Noccarc: 100 ms delay removed; panel VDD is already on and
-		 * VDD -> LVDS must be <= 50 ms (DV150X0M). */
-		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);   //0d
+		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, 0x00);
+		if (ret1)
+			return ret1;
 		mdelay(1);
-		/* Reference clock derived from DSI link clock. */
-		dm_i2c_reg_write(dev1, REG_RC_LVDS_PLL,
-				 REG_RC_LVDS_PLL_LVDS_CLK_RANGE(lvds_range) |
-				 REG_RC_LVDS_PLL_HS_CLK_SRC_DPHY);     //0a
-		dm_i2c_reg_write(dev1, REG_DSI_CLK,
-				 REG_DSI_CLK_CHA_DSI_CLK_RANGE(dsi_clk_range)); //12
+
+		ret1 = sn65_wr(dev1, REG_RC_LVDS_PLL,
+			       REG_RC_LVDS_PLL_LVDS_CLK_RANGE(lvds_range) |
+			       REG_RC_LVDS_PLL_HS_CLK_SRC_DPHY);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_DSI_CLK,
+			       REG_DSI_CLK_CHA_DSI_CLK_RANGE(dsi_clk_range));
+		if (ret1)
+			return ret1;
 		/*
-		 * Noccarc: field value is (divider - 1): 00101 = divide by 6.
-		 * DIVIDER(6) programmed divide by 7, i.e. LVDS = DSI clock / 7.
+		 * Field value is (divider - 1): 00101 = divide by 6.
+		 * DSI byte clock / 6 = pixel clock (24bpp, 2 lanes, single link).
 		 */
-		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK,
-				 REG_RC_DSI_CLK_DSI_CLK_DIVIDER(5)); /* 0x0B: DSI clock / 6 = pixel clock */
-		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);    //0d
-		/* Set number of DSI lanes and LVDS link config. */
-		dm_i2c_reg_write(dev1, REG_DSI_LANE, 0x30);     //10
-		/* No equalization. */
-		dm_i2c_reg_write(dev1, REG_DSI_EQ, 0x00);       //11
+		ret1 = sn65_wr(dev1, REG_RC_DSI_CLK,
+			       REG_RC_DSI_CLK_DSI_CLK_DIVIDER(5));
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, 0x00);
+		if (ret1)
+			return ret1;
+		/* 2 DSI lanes; bits [6:5] must stay 01b (datasheet reserved). */
+		ret1 = sn65_wr(dev1, REG_DSI_LANE, 0x30);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_DSI_EQ, 0x00);
+		if (ret1)
+			return ret1;
 
-		
+		/* SPWG24, HS/VS active low, single LVDS link — same as Linux. */
+		ret1 = sn65_wr(dev1, REG_LVDS_FMT, 0x78);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_LVDS_VCOM, 0x00);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_LVDS_LANE, 0x00);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_LVDS_CM, 0x00);
+		if (ret1)
+			return ret1;
 
-		dm_i2c_reg_write(dev1, REG_LVDS_FMT, 0x78);       //18
-		dm_i2c_reg_write(dev1, REG_LVDS_VCOM, 0x00);     //19
-		dm_i2c_reg_write(dev1, REG_LVDS_LANE, 0x00);     //1a	
-		dm_i2c_reg_write(dev1, REG_LVDS_CM, 0x00);       //1b
-			
-		
-		hback_porch      = 160;     //default_timing->hback_porch.typ;
-		hsync_len        = 136;     //default_timing->hsync_len.typ;
-		vback_porch      = 29;      //default_timing->vback_porch.typ;
-		vsync_len        =  6 ;     //default_timing->vsync_len.typ;
-		hfront_porch     =  24 ;    //default_timing->hfront_porch.typ;	
-		hactive          =  1024 ;  //default_timing->hactive.typ;
-		vfront_porch     =  3   ;   //default_timing->vfront_porch.typ;
-		vactive          =  768 ;   //default_timing->vactive.typ;
+		hback_porch  = default_timing.hback_porch.typ;
+		hsync_len    = default_timing.hsync_len.typ;
+		vback_porch  = default_timing.vback_porch.typ;
+		vsync_len    = default_timing.vsync_len.typ;
+		hfront_porch = default_timing.hfront_porch.typ;
+		hactive      = default_timing.hactive.typ;
+		vfront_porch = default_timing.vfront_porch.typ;
+		vactive      = default_timing.vactive.typ;
 
-		
-		dm_i2c_reg_write(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_LOW, (u8)(hactive&0xff));            //20		
-		dm_i2c_reg_write(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_HIGH, (u8)((hactive>>8)&0xff));      //21	
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_LOW, (u8)(vactive&0xff));         //24
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_HIGH, (u8)((vactive>>8)&0xff));   //25
-		/* 32 + 1 pixel clock to ensure proper operation */
-		dm_i2c_reg_write(dev1, REG_VID_CHA_SYNC_DELAY_LOW, 32 + 1);             //28
-		dm_i2c_reg_write(dev1, REG_VID_CHA_SYNC_DELAY_HIGH, 0x00);              //29
-		dm_i2c_reg_write(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_LOW, (u8)(hsync_len&0xff));             //2c
-		dm_i2c_reg_write(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_HIGH, (u8)((hsync_len>>8)&0xff));       //2d
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VSYNC_PULSE_WIDTH_LOW, (u8)(vsync_len&0xff));             //30
-			
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VSYNC_PULSE_WIDTH_HIGH, (u8)((vsync_len>>8)&0xff));       //31
-		dm_i2c_reg_write(dev1, REG_VID_CHA_HORIZONTAL_BACK_PORCH, (u8)(hback_porch&0xff));           //34
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_BACK_PORCH, (u8)(vback_porch&0xff));             //36
-		dm_i2c_reg_write(dev1, REG_VID_CHA_HORIZONTAL_FRONT_PORCH, (u8)(hfront_porch&0xff));         //38
-		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_FRONT_PORCH, (u8)(vfront_porch&0xff));           //3a
-		dm_i2c_reg_write(dev1, REG_VID_CHA_TEST_PATTERN, 0x00);                 //3c
-		
+		ret1 = sn65_wr(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_LOW,
+			       hactive & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_HIGH,
+			       (hactive >> 8) & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_LOW,
+			       vactive & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VERTICAL_DISPLAY_SIZE_HIGH,
+			       (vactive >> 8) & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_SYNC_DELAY_LOW, 32 + 1);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_SYNC_DELAY_HIGH, 0x00);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_LOW,
+			       hsync_len & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_HSYNC_PULSE_WIDTH_HIGH,
+			       (hsync_len >> 8) & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VSYNC_PULSE_WIDTH_LOW,
+			       vsync_len & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VSYNC_PULSE_WIDTH_HIGH,
+			       (vsync_len >> 8) & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_HORIZONTAL_BACK_PORCH,
+			       hback_porch & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VERTICAL_BACK_PORCH,
+			       vback_porch & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_HORIZONTAL_FRONT_PORCH,
+			       hfront_porch & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_VERTICAL_FRONT_PORCH,
+			       vfront_porch & 0xff);
+		if (ret1)
+			return ret1;
+		ret1 = sn65_wr(dev1, REG_VID_CHA_TEST_PATTERN, 0x00);
+		if (ret1)
+			return ret1;
+
 		/* Enable PLL, then wait 10 ms (TI init sequence step 6) */
-		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x01);
+		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, REG_RC_PLL_EN_PLL_EN);
+		if (ret1)
+			return ret1;
 		mdelay(10);
 
-		for(i=0; i<10; i++)
-		{
+		for (i = 0; i < 10; i++) {
 			mdelay(1);
-			val=0;
 			val = dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL);
-			if ((val & REG_RC_LVDS_PLL_PLL_EN_STAT) ==
-			    REG_RC_LVDS_PLL_PLL_EN_STAT)
-			{
+			if (val < 0)
+				continue;
+			if (val & REG_RC_LVDS_PLL_PLL_EN_STAT) {
 				pll_en_flag = true;
 				break;
 			}
 		}
-		
-		if (pll_en_flag==false) {
-			log_info("tianma: (attach) failed to lock PLL \n");
-			/* On failure, disable PLL again and exit. */
+
+		if (!pll_en_flag) {
+			log_info("tianma: failed to lock PLL, 0x0A=0x%02x 0x0B=0x%02x 0x12=0x%02x 0x18=0x%02x\n",
+				 dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
+				 dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
+				 dm_i2c_reg_read(dev1, REG_DSI_CLK),
+				 dm_i2c_reg_read(dev1, REG_LVDS_FMT));
 			dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);
 			return -EINVAL;
 		}
 
-		
-		/* Trigger reset after CSR register update. */
-		dm_i2c_reg_write(dev1, REG_RC_RESET, 0x01);
+		/* Soft reset after CSR update (does not clear CSR). */
+		ret1 = sn65_wr(dev1, REG_RC_RESET, REG_RC_RESET_SOFT_RESET);
+		if (ret1)
+			return ret1;
 		mdelay(10);
-		log_info("tianma: LVDS format 0x%02x\n",
-			 dm_i2c_reg_read(dev1, REG_LVDS_FMT));
-		/* Clear all errors that got asserted during initialization. */
-		val=0;
+
+		log_info("tianma: CSR 0x0A=0x%02x 0x0B=0x%02x 0x10=0x%02x 0x12=0x%02x 0x18=0x%02x 0x20=0x%02x 0x21=0x%02x\n",
+			 dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
+			 dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
+			 dm_i2c_reg_read(dev1, REG_DSI_LANE),
+			 dm_i2c_reg_read(dev1, REG_DSI_CLK),
+			 dm_i2c_reg_read(dev1, REG_LVDS_FMT),
+			 dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_LOW),
+			 dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_HIGH));
+
 		val = dm_i2c_reg_read(dev1, REG_IRQ_STAT);
-		dm_i2c_reg_write(dev1, REG_IRQ_STAT, val);
+		if (val > 0)
+			dm_i2c_reg_write(dev1, REG_IRQ_STAT, val);
 
 		return 0;
 	}
@@ -371,7 +516,7 @@
 
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
-		mdelay(10);						/* TI: EN >= 10 ms */
+		mdelay(20);						/* TI: EN >= 10 ms before I2C */
 
 		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS starts */
 		if (ret)
@@ -532,7 +677,7 @@
 			dm_gpio_set_value(&priv->backlight_pwm, false);
 		mdelay(500);	/* T4: backlight off -> LVDS off >= 500 ms */
 
-		if (!i2c_get_chip_for_busnum(3, 0x2c, 1, &dev1))
+		if (!sn65_get_i2c(&dev1))
 			dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);	/* LVDS PLL off */
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, false);	/* SN65 EN low */

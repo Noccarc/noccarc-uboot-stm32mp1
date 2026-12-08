@@ -96,6 +96,12 @@
 		serial0 = &uart4;
 		serial1 = &uart7;
 		mmc1    = &sdmmc2;
+		/*
+		 * Noccarc: SN65DSI83 @0x2c shares hardware i2c4 with the PMIC.
+		 * U-Boot panel driver and `i2c dev 3` both expect this alias
+		 * (same pattern as stm32mp157a-dk1-u-boot.dtsi).
+		 */
+		i2c3 = &i2c4;
 	};
 
 	/*
