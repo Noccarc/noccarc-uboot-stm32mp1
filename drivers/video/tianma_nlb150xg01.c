@@ -351,23 +351,35 @@
 			return ret;
 
 		/*
-		 * Noccarc: DV150X0M power-up order. PE15 (backlight-gpios) also
-		 * switches panel VDD through Q2/Q1, so it must come on before
-		 * LVDS. The SN65 EN pulse is done here, after the DSI clock is
-		 * running (TI init steps 2-4), not in ofdata_to_platdata.
+		 * Noccarc: DV150X0M / TI SN65 power-up (DSI HS already running).
+		 *   PF8  (pwm-gpios)      = LED PWM — only after T3
+		 *   PE15 (backlight-gpios)= panel VDD (+ BL enable on this board)
+		 *   PB10 (lvds-gpios)     = SN65 EN
+		 * VDD -> LVDS must be <= 50 ms; LVDS valid -> PWM >= 500 ms (T3).
+		 * Keep PWM low until T3 so flicker is not from PF8; PE15 may still
+		 * partially light the panel if it shares the BL-enable rail.
 		 */
-		dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
-		dm_gpio_set_value(&priv->backlight_en, true);	/* panel VDD on */
-		mdelay(20);					/* VDD settle */
-		dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
-		mdelay(10);					/* TI: >= 10 ms */
+		if (dm_gpio_is_valid(&priv->backlight_pwm))
+			dm_gpio_set_value(&priv->backlight_pwm, false);	/* PF8 low */
+		if (dm_gpio_is_valid(&priv->enable))
+			dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
 
-		ret = otm8009a_init_sequence(dev);		/* PLL_EN: LVDS starts */
+		/* Assert VDD as late as possible before LVDS (still <= 50 ms). */
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15: VDD on */
+		mdelay(10);						/* VDD settle */
+
+		if (dm_gpio_is_valid(&priv->enable))
+			dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
+		mdelay(10);						/* TI: EN >= 10 ms */
+
+		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS starts */
 		if (ret)
 			return ret;
 
-		mdelay(500);	/* T3: LVDS valid -> backlight >= 500 ms */
-		dm_gpio_set_value(&priv->backlight_pwm, true);
+		mdelay(500);	/* T3: LVDS valid -> backlight PWM >= 500 ms */
+		if (dm_gpio_is_valid(&priv->backlight_pwm))
+			dm_gpio_set_value(&priv->backlight_pwm, true);	/* PF8: PWM on */
 
 		return 0;
 	}
