@@ -196,16 +196,32 @@
 
 
 	/*
-	 * SN65DSI83 sits on the same controller as the STPMIC (hardware i2c4).
-	 * Board alias i2c3 = &i2c4; also scan bus numbers so a missing alias
-	 * cannot leave the bridge at factory CSR defaults.
+	 * SN65DSI83 sits on the same controller as the STPMIC (hardware i2c4 =
+	 * /soc/i2c@5c002000, aliased i2c3). Prefer that ofnode so we do not
+	 * depend on bus sequence numbering during early video probe.
 	 */
 	static int sn65_get_i2c(struct udevice **devp)
 	{
-		struct udevice *chip;
+		struct udevice *bus, *chip;
+		ofnode node;
 		int ret, busnum;
 
-		/* Prefer the aliased bus used by `i2c dev 3`. */
+		node = ofnode_path("/soc/i2c@5c002000");
+		if (ofnode_valid(node)) {
+			ret = uclass_get_device_by_ofnode(UCLASS_I2C, node, &bus);
+			if (!ret) {
+				ret = i2c_get_chip(bus, 0x2c, 1, &chip);
+				if (!ret) {
+					*devp = chip;
+					return 0;
+				}
+				printf("tianma: chip 0x2c on i2c@5c002000 ret=%d\n",
+				       ret);
+			} else {
+				printf("tianma: i2c@5c002000 bus ret=%d\n", ret);
+			}
+		}
+
 		ret = i2c_get_chip_for_busnum(3, 0x2c, 1, &chip);
 		if (!ret) {
 			*devp = chip;
@@ -218,13 +234,12 @@
 			ret = i2c_get_chip_for_busnum(busnum, 0x2c, 1, &chip);
 			if (!ret) {
 				*devp = chip;
-				log_info("tianma: SN65DSI83 on i2c bus %d\n",
-					 busnum);
+				printf("tianma: SN65DSI83 on i2c bus %d\n", busnum);
 				return 0;
 			}
 		}
 
-		log_info("tianma: SN65DSI83 not found on any i2c bus\n");
+		printf("tianma: SN65DSI83 not found on any i2c bus\n");
 		return -ENODEV;
 	}
 
@@ -234,8 +249,8 @@
 
 		ret = dm_i2c_reg_write(chip, reg, val);
 		if (ret) {
-			log_info("tianma: I2C write 0x%02x=0x%02x failed (%d)\n",
-				 reg, val, ret);
+			printf("tianma: I2C write 0x%02x=0x%02x failed (%d)\n",
+			       reg, val, ret);
 			return ret;
 		}
 
@@ -245,8 +260,8 @@
 
 		rb = dm_i2c_reg_read(chip, reg);
 		if (rb < 0) {
-			log_info("tianma: I2C readback 0x%02x failed (%d)\n",
-				 reg, rb);
+			printf("tianma: I2C readback 0x%02x failed (%d)\n",
+			       reg, rb);
 			return rb;
 		}
 
@@ -256,16 +271,16 @@
 		 */
 		if (reg == REG_RC_LVDS_PLL) {
 			if ((rb & 0x0f) != (val & 0x0f)) {
-				log_info("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
-					 reg, val, rb);
+				printf("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
+				       reg, val, rb);
 				return -EIO;
 			}
 			return 0;
 		}
 
 		if (rb != val) {
-			log_info("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
-				 reg, val, rb);
+			printf("tianma: CSR 0x%02x wrote 0x%02x read 0x%02x\n",
+			       reg, val, rb);
 			return -EIO;
 		}
 
@@ -296,8 +311,14 @@
 				break;
 			mdelay(10);
 		}
-		if (ret1)
+		if (ret1) {
+			printf("tianma: sn65_get_i2c failed %d\n", ret1);
 			return ret1;
+		}
+
+		/* Chip ID bytes 0x00..0x08 are RO; proves EN is high and I2C works. */
+		val = dm_i2c_reg_read(dev1, REG_ID(0));
+		printf("tianma: SN65 ID0=0x%02x (expect non-error)\n", val);
 
 		{
 			struct clk px_clk;
@@ -316,8 +337,8 @@
 		/* Noccarc: TI table is floor(DSI_CLK / 5 MHz): 396 MHz -> 0x4F (395..400) */
 		dsi_clk_range = clamp(pixclk_khz * 24 / 2 / 2,
 				      40000U, 500000U) / 5000U;   /* 0x12 */
-		log_info("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",
-			 pixclk_khz, lvds_range, dsi_clk_range);
+		printf("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",
+		       pixclk_khz, lvds_range, dsi_clk_range);
 
 		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, 0x00);
 		if (ret1)
@@ -451,11 +472,11 @@
 		}
 
 		if (!pll_en_flag) {
-			log_info("tianma: failed to lock PLL, 0x0A=0x%02x 0x0B=0x%02x 0x12=0x%02x 0x18=0x%02x\n",
-				 dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
-				 dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
-				 dm_i2c_reg_read(dev1, REG_DSI_CLK),
-				 dm_i2c_reg_read(dev1, REG_LVDS_FMT));
+			printf("tianma: failed to lock PLL, 0x0A=0x%02x 0x0B=0x%02x 0x12=0x%02x 0x18=0x%02x\n",
+			       dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
+			       dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
+			       dm_i2c_reg_read(dev1, REG_DSI_CLK),
+			       dm_i2c_reg_read(dev1, REG_LVDS_FMT));
 			dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);
 			return -EINVAL;
 		}
@@ -466,14 +487,14 @@
 			return ret1;
 		mdelay(10);
 
-		log_info("tianma: CSR 0x0A=0x%02x 0x0B=0x%02x 0x10=0x%02x 0x12=0x%02x 0x18=0x%02x 0x20=0x%02x 0x21=0x%02x\n",
-			 dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
-			 dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
-			 dm_i2c_reg_read(dev1, REG_DSI_LANE),
-			 dm_i2c_reg_read(dev1, REG_DSI_CLK),
-			 dm_i2c_reg_read(dev1, REG_LVDS_FMT),
-			 dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_LOW),
-			 dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_HIGH));
+		printf("tianma: CSR 0x0A=0x%02x 0x0B=0x%02x 0x10=0x%02x 0x12=0x%02x 0x18=0x%02x 0x20=0x%02x 0x21=0x%02x\n",
+		       dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
+		       dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
+		       dm_i2c_reg_read(dev1, REG_DSI_LANE),
+		       dm_i2c_reg_read(dev1, REG_DSI_CLK),
+		       dm_i2c_reg_read(dev1, REG_LVDS_FMT),
+		       dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_LOW),
+		       dm_i2c_reg_read(dev1, REG_VID_CHA_ACTIVE_LINE_LENGTH_HIGH));
 
 		val = dm_i2c_reg_read(dev1, REG_IRQ_STAT);
 		if (val > 0)
@@ -489,38 +510,54 @@
 		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
 		int ret;
 
-		log_info("driver: Entered enable backlight\n");
+		printf("tianma: enable backlight (gpios en=%d pe15=%d pwm=%d)\n",
+		       dm_gpio_is_valid(&priv->enable),
+		       dm_gpio_is_valid(&priv->backlight_en),
+		       dm_gpio_is_valid(&priv->backlight_pwm));
+
+		if (!device || !device->host) {
+			printf("tianma: mipi device/host not ready (device=%p)\n",
+			       device);
+			return -ENODEV;
+		}
 
 		ret = mipi_dsi_attach(device);
-		if (ret < 0)
+		if (ret < 0) {
+			printf("tianma: mipi_dsi_attach failed %d\n", ret);
 			return ret;
+		}
 
 		/*
 		 * Noccarc: DV150X0M / TI SN65 power-up (DSI HS already running).
 		 *   PF8  (pwm-gpios)      = LED PWM — only after T3
 		 *   PE15 (backlight-gpios)= panel VDD (+ BL enable on this board)
 		 *   PB10 (lvds-gpios)     = SN65 EN
-		 * VDD -> LVDS must be <= 50 ms; LVDS valid -> PWM >= 500 ms (T3).
-		 * Keep PWM low until T3 so flicker is not from PF8; PE15 may still
-		 * partially light the panel if it shares the BL-enable rail.
+		 * Match Linux ti_bridge_pre_enable: EN low >= 10 ms, then high
+		 * >= 10 ms before I2C (TI init steps 3/4).
 		 */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
 			dm_gpio_set_value(&priv->backlight_pwm, false);	/* PF8 low */
+
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
 
-		/* Assert VDD as late as possible before LVDS (still <= 50 ms). */
 		if (dm_gpio_is_valid(&priv->backlight_en))
 			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15: VDD on */
-		mdelay(10);						/* VDD settle */
+
+		mdelay(10);	/* EN held low >= 10 ms (and VDD settle) */
 
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
-		mdelay(20);						/* TI: EN >= 10 ms before I2C */
+		else
+			printf("tianma: WARNING lvds-gpios (EN) invalid\n");
+
+		mdelay(20);	/* TI: EN high >= 10 ms before I2C */
 
 		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS starts */
-		if (ret)
+		if (ret) {
+			printf("tianma: init_sequence failed %d\n", ret);
 			return ret;
+		}
 
 		mdelay(500);	/* T3: LVDS valid -> backlight PWM >= 500 ms */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))

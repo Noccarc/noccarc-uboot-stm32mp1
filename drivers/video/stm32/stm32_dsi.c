@@ -420,19 +420,21 @@ static int stm32_dsi_set_backlight(struct udevice *dev, int percent)
 	 * otm8009a_init_sequence() failed with "failed to lock PLL".
 	 * Linux keeps the clock in HS from mode_set, so it never hit this.
 	 */
+	printf("stm32_dsi: enable host then panel\n");
 	ret = dsi_host_enable(priv->dsi_host);
 	if (ret) {
-		dev_err(dev, "failed to enable mipi dsi host\n");
+		printf("stm32_dsi: failed to enable mipi dsi host %d\n", ret);
 		return ret;
 	}
 
 	ret = panel_enable_backlight(priv->panel);
 	if (ret) {
-		dev_err(dev, "panel %s enable backlight error %d\n",
-			priv->panel->name, ret);
+		printf("stm32_dsi: panel %s enable backlight error %d\n",
+		       priv->panel->name, ret);
 		return ret;
 	}
 
+	printf("stm32_dsi: panel backlight ok\n");
 	return 0;
 }
 
