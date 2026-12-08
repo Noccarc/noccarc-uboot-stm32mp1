@@ -171,6 +171,11 @@
 	};
 
 	static const struct display_timing default_timing = {
+		/*
+		 * 65 MHz requested; PLL4_Q gives 528/9 = 58.67 MHz. The DSI lane rate
+		 * and the SN65 setup use the real px_clk rate (stm32_dsi.c and
+		 * otm8009a_init_sequence()), so LVDS = LTDC = 58.67 MHz.
+		 */
 		.pixelclock.typ = 65000000,
 		.hactive.typ = 1024,
 		.hfront_porch.typ = 24,
@@ -223,12 +228,14 @@
 
 		/* Same formulas as Linux ti-sn65dsi83.c (24 bpp, 2 lanes, single link) */
 		lvds_range = (pixclk_khz - 12500) / 25000;                 /* 0x0A[3:1] */
-		dsi_clk_range = DIV_ROUND_UP(clamp(pixclk_khz * 24 / 2 / 2,
-						   40000U, 500000U), 5000U);   /* 0x12 */
+		/* Noccarc: TI table is floor(DSI_CLK / 5 MHz): 352 MHz -> 0x46 (350..355) */
+		dsi_clk_range = clamp(pixclk_khz * 24 / 2 / 2,
+				      40000U, 500000U) / 5000U;   /* 0x12 */
 		log_info("tianma: pixclk %u kHz, LVDS range %u, DSI clk range 0x%02x\n",
 			 pixclk_khz, lvds_range, dsi_clk_range);
 
-		mdelay(100);
+		/* Noccarc: 100 ms delay removed; panel VDD is already on and
+		 * VDD -> LVDS must be <= 50 ms (DV150X0M). */
 		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);   //0d
 		mdelay(1);
 		/* Reference clock derived from DSI link clock. */
@@ -237,8 +244,12 @@
 				 REG_RC_LVDS_PLL_HS_CLK_SRC_DPHY);     //0a
 		dm_i2c_reg_write(dev1, REG_DSI_CLK,
 				 REG_DSI_CLK_CHA_DSI_CLK_RANGE(dsi_clk_range)); //12
+		/*
+		 * Noccarc: field value is (divider - 1): 00101 = divide by 6.
+		 * DIVIDER(6) programmed divide by 7, i.e. LVDS = DSI clock / 7.
+		 */
 		dm_i2c_reg_write(dev1, REG_RC_DSI_CLK,
-				 REG_RC_DSI_CLK_DSI_CLK_DIVIDER(6)); /* 0x0B: DSI clock / 6 = pixel clock */
+				 REG_RC_DSI_CLK_DSI_CLK_DIVIDER(5)); /* 0x0B: DSI clock / 6 = pixel clock */
 		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);    //0d
 		/* Set number of DSI lanes and LVDS link config. */
 		dm_i2c_reg_write(dev1, REG_DSI_LANE, 0x30);     //10
@@ -281,9 +292,10 @@
 		dm_i2c_reg_write(dev1, REG_VID_CHA_VERTICAL_FRONT_PORCH, (u8)(vfront_porch&0xff));           //3a
 		dm_i2c_reg_write(dev1, REG_VID_CHA_TEST_PATTERN, 0x00);                 //3c
 		
-		/* Enable PLL */
-		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x01);    
-		
+		/* Enable PLL, then wait 10 ms (TI init sequence step 6) */
+		dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x01);
+		mdelay(10);
+
 		for(i=0; i<10; i++)
 		{
 			mdelay(1);
@@ -331,14 +343,23 @@
 		if (ret < 0)
 			return ret;
 
-		ret = otm8009a_init_sequence(dev);
+		/*
+		 * Noccarc: DV150X0M power-up order. PE15 (backlight-gpios) also
+		 * switches panel VDD through Q2/Q1, so it must come on before
+		 * LVDS. The SN65 EN pulse is done here, after the DSI clock is
+		 * running (TI init steps 2-4), not in ofdata_to_platdata.
+		 */
+		dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
+		dm_gpio_set_value(&priv->backlight_en, true);	/* panel VDD on */
+		mdelay(20);					/* VDD settle */
+		dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
+		mdelay(10);					/* TI: >= 10 ms */
+
+		ret = otm8009a_init_sequence(dev);		/* PLL_EN: LVDS starts */
 		if (ret)
 			return ret;
 
-		mdelay(100); // Wait after bridge setup
-
-		dm_gpio_set_value(&priv->backlight_en, true);
-		mdelay(10);
+		mdelay(500);	/* T3: LVDS valid -> backlight >= 500 ms */
 		dm_gpio_set_value(&priv->backlight_pwm, true);
 
 		return 0;
@@ -361,7 +382,7 @@
 		node = ofnode_path("/config");
 		if (!ofnode_valid(node)) {
 			debug("%s: no /config node?\n", __func__);
-			return;
+			return -ENODEV;
 		}
 		if (gpio_request_by_name_nodev(node, "backlight-gpios", 0,
 					       &priv->backlight_en, GPIOD_IS_OUT)) {
@@ -382,9 +403,11 @@
 				  log_info("driver: enable gpio not found\n");
 		} 
 
-		dm_gpio_set_value(&priv->enable, true);
-		dm_gpio_set_value(&priv->backlight_pwm, true);
-		dm_gpio_set_value(&priv->backlight_en, true);
+		/*
+		 * Noccarc: leave all three low here (GPIOD_IS_OUT starts low).
+		 * Driving them high at this point powered the panel and released
+		 * the SN65 before the DSI clock was running.
+		 */
 
 		log_info("driver: Entered of to plat \n");
 		
@@ -476,6 +499,32 @@
 		return 0;
 	}
 
+	/*
+	 * Noccarc: called before booting Linux (DM_FLAG_OS_PREPARE). Backlight
+	 * off, then LVDS off, then panel VDD off, so Linux starts the panel from
+	 * a clean power-off instead of a powered panel whose clock stops.
+	 */
+	static int otm8009a_panel_remove(struct udevice *dev)
+	{
+		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
+		struct udevice *dev1;
+
+		if (dm_gpio_is_valid(&priv->backlight_pwm))
+			dm_gpio_set_value(&priv->backlight_pwm, false);
+		mdelay(500);	/* T4: backlight off -> LVDS off >= 500 ms */
+
+		if (!i2c_get_chip_for_busnum(3, 0x2c, 1, &dev1))
+			dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);	/* LVDS PLL off */
+		if (dm_gpio_is_valid(&priv->enable))
+			dm_gpio_set_value(&priv->enable, false);	/* SN65 EN low */
+		mdelay(1);
+
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, false);	/* panel VDD off */
+
+		return 0;
+	}
+
 	static const struct panel_ops otm8009a_panel_ops = {
 		.enable_backlight = otm8009a_panel_enable_backlight,
 		.get_display_timing = otm8009a_panel_get_display_timing,
@@ -493,6 +542,8 @@
 		.ops			  = &otm8009a_panel_ops,
 		.ofdata_to_platdata	  = otm8009a_panel_ofdata_to_platdata,
 		.probe			  = otm8009a_panel_probe,
+		.remove			  = otm8009a_panel_remove,
+		.flags			  = DM_FLAG_OS_PREPARE,
 		.platdata_auto_alloc_size = sizeof(struct mipi_dsi_panel_plat),
 		.priv_auto_alloc_size	= sizeof(struct otm8009a_panel_priv),
 	};

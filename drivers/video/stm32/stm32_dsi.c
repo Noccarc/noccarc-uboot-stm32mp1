@@ -284,6 +284,22 @@ static int dsi_get_lane_mbps(void *priv_data, struct display_timing *timings,
 	bpp = mipi_dsi_pixel_format_to_bpp(format);
 	pll_out_khz = (timings->pixelclock.typ / 1000) * bpp / lanes;
 	/*
+	 * Noccarc: LTDC cannot make every requested pixel clock (65 MHz ->
+	 * PLL4_Q 528/9 = 58.67 MHz). Use the rate px_clk really runs at,
+	 * as Linux does with adjusted_mode, so the DSI link (and the
+	 * SN65DSI83 LVDS clock derived from it) matches the LTDC.
+	 */
+	{
+		struct clk px_clk;
+
+		if (!clk_get_by_name(dev, "px_clk", &px_clk)) {
+			ulong rate = clk_get_rate(&px_clk);
+
+			if (rate && rate != -EINVAL && rate != -ENODEV)
+				pll_out_khz = (rate / 1000) * bpp / lanes;
+		}
+	}
+	/*
 	 * Add 20% to pll out to be higher than pixel bw (burst mode only).
 	 * Non-burst modes must run at the exact pixel bandwidth, because
 	 * sinks like the SN65DSI83 derive their pixel clock from the DSI
