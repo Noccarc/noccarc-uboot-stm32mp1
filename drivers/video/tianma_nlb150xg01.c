@@ -535,22 +535,26 @@
 		 * Match Linux ti_bridge_pre_enable: EN low >= 10 ms, then high
 		 * >= 10 ms before I2C (TI init steps 3/4).
 		 */
+		/*
+		 * Keep PE15 (panel VDD + shared BL enable) LOW until SN65 CSR
+		 * is programmed. Raising PE15 earlier lights the backlight on
+		 * an unconfigured LVDS link (flicker / half image). SN65 VCC
+		 * comes from the PMIC, so I2C/PLL still work with PE15 low.
+		 */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
 			dm_gpio_set_value(&priv->backlight_pwm, false);	/* PF8 low */
 
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, false);	/* PE15 low */
+
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
-
-		if (dm_gpio_is_valid(&priv->backlight_en))
-			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15: VDD on */
-
-		mdelay(10);	/* EN held low >= 10 ms (and VDD settle) */
+		mdelay(10);	/* TI: EN low >= 10 ms */
 
 		if (dm_gpio_is_valid(&priv->enable))
 			dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
 		else
 			printf("tianma: WARNING lvds-gpios (EN) invalid\n");
-
 		mdelay(20);	/* TI: EN high >= 10 ms before I2C */
 
 		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS starts */
@@ -559,7 +563,12 @@
 			return ret;
 		}
 
-		mdelay(500);	/* T3: LVDS valid -> backlight PWM >= 500 ms */
+		/* Panel VDD (+ BL enable) only after LVDS is valid. */
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15 on */
+		mdelay(50);	/* VDD settle; keep within panel power window */
+
+		mdelay(450);	/* remainder of T3 (>= 500 ms total before PWM) */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
 			dm_gpio_set_value(&priv->backlight_pwm, true);	/* PF8: PWM on */
 

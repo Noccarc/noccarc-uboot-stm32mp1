@@ -411,7 +411,8 @@ static int stm32_ltdc_probe(struct udevice *dev)
 
 	/* TODO Below parameters are hard-coded for the moment... */
 	priv->l2bpp = VIDEO_BPP16;
-	priv->bg_col_argb = 0xFFFFFFFF; /* white no transparency */
+	/* Noccarc: black until splash/console paints (avoid white flash). */
+	priv->bg_col_argb = 0xFF000000;
 	priv->crop_x = 0;
 	priv->crop_y = 0;
 	priv->crop_w = timings.hactive.typ;
@@ -425,10 +426,13 @@ static int stm32_ltdc_probe(struct udevice *dev)
 	      priv->crop_x, priv->crop_y, priv->crop_w, priv->crop_h,
 	      priv->bg_col_argb, priv->alpha);
 
-	/* Configure & start LTDC */
+	/*
+	 * Noccarc: program mode/layer first, but do NOT enable LTDC until the
+	 * DSI host + SN65DSI83 are up. Enabling LTDC earlier streamed pixels
+	 * into an unconfigured bridge (flicker / half logo at power-on).
+	 */
 	stm32_ltdc_set_mode(priv, &timings);
 	stm32_ltdc_set_layer1(priv, uc_plat->base);
-	stm32_ltdc_enable(priv);
 
 	uc_priv->xsize = timings.hactive.typ;
 	uc_priv->ysize = timings.vactive.typ;
@@ -437,17 +441,20 @@ static int stm32_ltdc_probe(struct udevice *dev)
 	if (!bridge) {
 		ret = panel_enable_backlight(panel);
 		if (ret) {
-			dev_err(dev, "panel %s enable backlight error %d\n",
-				panel->name, ret);
+			printf("stm32_ltdc: panel %s enable backlight error %d\n",
+			       panel->name, ret);
 			return ret;
 		}
 	} else if (IS_ENABLED(CONFIG_VIDEO_BRIDGE)) {
 		ret = video_bridge_set_backlight(bridge, 80);
 		if (ret) {
-			dev_err(dev, "fail to set backlight\n");
+			printf("stm32_ltdc: fail to set backlight %d\n", ret);
 			return ret;
 		}
 	}
+
+	stm32_ltdc_enable(priv);
+	printf("stm32_ltdc: enabled after panel/bridge ready\n");
 
 	video_set_flush_dcache(dev, true);
 

@@ -6,6 +6,7 @@
 #include <adc.h>
 #include <bootm.h>
 #include <clk.h>
+#include <command.h>
 #include <config.h>
 #include <dm.h>
 #include <env.h>
@@ -696,11 +697,18 @@ int board_late_init(void)
 		struct udevice *vdev = NULL;
 
 		ret = uclass_first_device_err(UCLASS_VIDEO, &vdev);
-		if (ret)
+		if (ret) {
 			printf("stm32mp1: video probe FAILED (%d)\n", ret);
-		else
+		} else {
 			printf("stm32mp1: video probe ok (%s)\n",
 			       vdev->name);
+			/*
+			 * Same as the working manual test: attach vidconsole.
+			 * Use run_command so the console env callback runs.
+			 */
+			run_command("setenv stdout serial,vidconsole", 0);
+			run_command("setenv stderr serial,vidconsole", 0);
+		}
 	}
 
 	if (IS_ENABLED(CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG)) {
