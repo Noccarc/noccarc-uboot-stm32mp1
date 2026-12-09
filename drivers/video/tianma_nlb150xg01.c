@@ -711,7 +711,7 @@
 		 * SYNC_PULSE so DSI_CLK = pixclk*24/2lanes exactly and SN65
 		 * /6 matches LVDS pixclk; burst may raise lane rate (~+20%).
 		 */
-		plat->mode_flags = MIPI_DSI_MODE_VIDEO_BURST;
+		plat->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE;
 
 		return 0;
 	}
