@@ -170,6 +170,14 @@
 		struct udevice *pwm;
 	};
 
+	/*
+	 * Noccarc: keep the splash logo at full backlight for at least
+	 * TIANMA_LOGO_ON_MS before U-Boot switches the panel off for Linux.
+	 */
+	#define TIANMA_LOGO_ON_MS	2000
+	static ulong tianma_bl_on_ms;
+	static bool tianma_bl_on;
+
 	static const struct display_timing default_timing = {
 		/*
 		 * Noccarc: PLL4 VCO is 594 MHz (clk dump: PLL4_Q 66, R 74.25 MHz).
@@ -576,8 +584,11 @@
 		}
 
 		mdelay(500);	/* T3: LVDS valid -> backlight PWM >= 500 ms */
-		if (dm_gpio_is_valid(&priv->backlight_pwm))
+		if (dm_gpio_is_valid(&priv->backlight_pwm)) {
 			dm_gpio_set_value(&priv->backlight_pwm, true);	/* PF8: PWM on */
+			tianma_bl_on_ms = get_timer(0);
+			tianma_bl_on = true;
+		}
 
 		return 0;
 	}
@@ -725,6 +736,13 @@
 	{
 		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
 		struct udevice *dev1;
+
+		/* Logo stays at full backlight for at least TIANMA_LOGO_ON_MS */
+		if (tianma_bl_on) {
+			while (get_timer(tianma_bl_on_ms) < TIANMA_LOGO_ON_MS)
+				mdelay(10);
+			tianma_bl_on = false;
+		}
 
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
 			dm_gpio_set_value(&priv->backlight_pwm, false);
