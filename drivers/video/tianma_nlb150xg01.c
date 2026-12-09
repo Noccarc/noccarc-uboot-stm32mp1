@@ -707,11 +707,11 @@
 		plat->lanes = 2;
 		plat->format = MIPI_DSI_FMT_RGB888;
 		/*
-		 * Non-burst with sync pulses, same as Linux: the DSI link runs at
-		 * exactly pixclk * 24 / 2 lanes, so the SN65DSI83 (DSI_CLK / 6)
-		 * outputs LVDS at the real pixel clock instead of +20%.
+		 * Video burst mode. Note: Linux ti-sn65dsi83 uses non-burst
+		 * SYNC_PULSE so DSI_CLK = pixclk*24/2lanes exactly and SN65
+		 * /6 matches LVDS pixclk; burst may raise lane rate (~+20%).
 		 */
-		plat->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE;
+		plat->mode_flags = MIPI_DSI_MODE_VIDEO_BURST;
 
 		return 0;
 	}
