@@ -291,7 +291,6 @@
 	{
 		struct mipi_dsi_panel_plat *plat = dev_get_platdata(dev);
 		struct mipi_dsi_device *device = plat->device;
-		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
 		struct udevice *dev1;
 		int ret1, i, val;
 		bool pll_en_flag = false;
@@ -455,16 +454,6 @@
 		if (ret1)
 			return ret1;
 
-		/*
-		 * Panel VDD on only now, just before LVDS starts. All CSR writes
-		 * above (incl. I2C retries and printfs) ran with PE15 low; the
-		 * SN65 is powered from the PMIC, not PE15. From here LVDS is
-		 * valid in ~25 ms (PLL_EN + 10 ms + lock poll + soft reset
-		 * 10 ms), inside the DV150X0M VDD -> signal limit of 50 ms.
-		 */
-		if (dm_gpio_is_valid(&priv->backlight_en))
-			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15 on */
-
 		/* Enable PLL, then wait 10 ms (TI init sequence step 6) */
 		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, REG_RC_PLL_EN_PLL_EN);
 		if (ret1)
@@ -483,9 +472,6 @@
 		}
 
 		if (!pll_en_flag) {
-			/* No LVDS: do not leave the panel powered without signal. */
-			if (dm_gpio_is_valid(&priv->backlight_en))
-				dm_gpio_set_value(&priv->backlight_en, false);	/* PE15 off */
 			printf("tianma: failed to lock PLL, 0x0A=0x%02x 0x0B=0x%02x 0x12=0x%02x 0x18=0x%02x\n",
 			       dm_i2c_reg_read(dev1, REG_RC_LVDS_PLL),
 			       dm_i2c_reg_read(dev1, REG_RC_DSI_CLK),
@@ -543,39 +529,48 @@
 
 		/*
 		 * Noccarc: DV150X0M / TI SN65 power-up (DSI HS already running).
-		 *   PF8  (pwm-gpios)      = LED PWM — only after T3 (>= 500 ms)
+		 *   PF8  (pwm-gpios)      = LED PWM — only after T3
 		 *   PE15 (backlight-gpios)= panel VDD (+ BL enable on this board)
 		 *   PB10 (lvds-gpios)     = SN65 EN
-		 *
-		 * Panel window: PE15 (VDD) up, then LVDS within ~50 ms, then
-		 * wait >= 500 ms before PF8. Hold PF8 low the whole time so
-		 * LEDs stay off while VDD/LVDS come up. SN65 EN/I2C use PMIC
-		 * VCC (not PE15), so the EN pulse can finish before PE15.
+		 * Match Linux ti_bridge_pre_enable: EN low >= 10 ms, then high
+		 * >= 10 ms before I2C (TI init steps 3/4).
+		 */
+		/*
+		 * Keep PE15 (panel VDD + shared BL enable) LOW until SN65 CSR
+		 * is programmed. Raising PE15 earlier lights the backlight on
+		 * an unconfigured LVDS link (flicker / half image). SN65 VCC
+		 * comes from the PMIC, so I2C/PLL still work with PE15 low.
 		 */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
 			dm_gpio_set_value(&priv->backlight_pwm, false);	/* PF8 low */
 
-		/* TI: EN low >= 10 ms, then high >= 10 ms before I2C. */
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, false);	/* PE15 low */
+
 		if (dm_gpio_is_valid(&priv->enable))
-			dm_gpio_set_value(&priv->enable, false);
-		mdelay(10);
+			dm_gpio_set_value(&priv->enable, false);	/* SN65 in reset */
+		mdelay(10);	/* TI: EN low >= 10 ms */
+
 		if (dm_gpio_is_valid(&priv->enable))
-			dm_gpio_set_value(&priv->enable, true);
+			dm_gpio_set_value(&priv->enable, true);		/* SN65 out of reset */
 		else
 			printf("tianma: WARNING lvds-gpios (EN) invalid\n");
-		mdelay(20);
+		mdelay(20);	/* TI: EN high >= 10 ms before I2C */
 
-		/* PE15 (panel VDD) is raised inside, right before PLL_EN. */
-		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS */
+		ret = otm8009a_init_sequence(dev);			/* PLL_EN: LVDS starts */
 		if (ret) {
 			printf("tianma: init_sequence failed %d\n", ret);
 			return ret;
 		}
 
-		/* T3: backlight PWM only after >= 500 ms from VDD (PE15). */
-		mdelay(500);
+		/* Panel VDD (+ BL enable) only after LVDS is valid. */
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, true);	/* PE15 on */
+		mdelay(50);	/* VDD settle; keep within panel power window */
+
+		mdelay(450);	/* remainder of T3 (>= 500 ms total before PWM) */
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
-			dm_gpio_set_value(&priv->backlight_pwm, true);	/* PF8 on */
+			dm_gpio_set_value(&priv->backlight_pwm, true);	/* PF8: PWM on */
 
 		return 0;
 	}
@@ -715,25 +710,27 @@
 	}
 
 	/*
-	 * Noccarc: called before booting Linux (DM_FLAG_OS_PREPARE).
-	 *
-	 * Hand the panel over POWERED: PE15 (VDD) and the SN65/LVDS stay on.
-	 * Linux marks panel_vdd "regulator-boot-on", so the kernel keeps PE15
-	 * high and panel-simple takes over the running supply. Powering down
-	 * here made the kernel re-raise VDD < 1 s later (DV150X0M needs
-	 * VDD off >= 1 s) and then leave VDD on with no LVDS until modeset.
-	 *
-	 * Only the backlight goes off: Linux pulses SN65 EN low in
-	 * ti_bridge_pre_enable(), and a lit normally-white panel would flash
-	 * white while LVDS restarts. Linux turns the backlight back on via
-	 * pwm-backlight after its own T3 (panel .enable = 500 ms).
+	 * Noccarc: called before booting Linux (DM_FLAG_OS_PREPARE). Backlight
+	 * off, then LVDS off, then panel VDD off, so Linux starts the panel from
+	 * a clean power-off instead of a powered panel whose clock stops.
 	 */
 	static int otm8009a_panel_remove(struct udevice *dev)
 	{
 		struct otm8009a_panel_priv *priv = dev_get_priv(dev);
+		struct udevice *dev1;
 
 		if (dm_gpio_is_valid(&priv->backlight_pwm))
-			dm_gpio_set_value(&priv->backlight_pwm, false);	/* PF8 off */
+			dm_gpio_set_value(&priv->backlight_pwm, false);
+		mdelay(500);	/* T4: backlight off -> LVDS off >= 500 ms */
+
+		if (!sn65_get_i2c(&dev1))
+			dm_i2c_reg_write(dev1, REG_RC_PLL_EN, 0x00);	/* LVDS PLL off */
+		if (dm_gpio_is_valid(&priv->enable))
+			dm_gpio_set_value(&priv->enable, false);	/* SN65 EN low */
+		mdelay(1);
+
+		if (dm_gpio_is_valid(&priv->backlight_en))
+			dm_gpio_set_value(&priv->backlight_en, false);	/* panel VDD off */
 
 		return 0;
 	}

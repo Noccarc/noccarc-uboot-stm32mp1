@@ -692,21 +692,23 @@ int board_late_init(void)
 	 * (saved env), stdio never probes UCLASS_VIDEO, so LTDC/DSI/panel
 	 * never run and the SN65DSI83 stays at POR defaults. Force one
 	 * video probe here so the splash path always programs the bridge.
-	 *
-	 * Do NOT attach vidconsole to stdout here: that paints a white/black
-	 * console rectangle over the FB before bmp display, and the setenv
-	 * after console_init does not rebind Out: anyway. Splash only needs
-	 * UCLASS_VIDEO probed.
 	 */
 	if (IS_ENABLED(CONFIG_DM_VIDEO)) {
 		struct udevice *vdev = NULL;
 
 		ret = uclass_first_device_err(UCLASS_VIDEO, &vdev);
-		if (ret)
+		if (ret) {
 			printf("stm32mp1: video probe FAILED (%d)\n", ret);
-		else
+		} else {
 			printf("stm32mp1: video probe ok (%s)\n",
 			       vdev->name);
+			/*
+			 * Same as the working manual test: attach vidconsole.
+			 * Use run_command so the console env callback runs.
+			 */
+			run_command("setenv stdout serial,vidconsole", 0);
+			run_command("setenv stderr serial,vidconsole", 0);
+		}
 	}
 
 	if (IS_ENABLED(CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG)) {
