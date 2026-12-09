@@ -427,12 +427,17 @@ static int stm32_ltdc_probe(struct udevice *dev)
 	      priv->bg_col_argb, priv->alpha);
 
 	/*
-	 * Noccarc: program mode/layer first, but do NOT enable LTDC until the
-	 * DSI host + SN65DSI83 are up. Enabling LTDC earlier streamed pixels
-	 * into an unconfigured bridge (flicker / half logo at power-on).
+	 * Noccarc: start LTDC BEFORE the DSI host and SN65DSI83, same order as
+	 * Linux (CRTC enable before bridge pre_enable) and upstream U-Boot.
+	 * The DSI host and SN65 then lock to a pixel stream that is already
+	 * running. Enabling LTDC after the bridge (fc8f995 and earlier) made the
+	 * stream start at an arbitrary point after the DSI video mode and SN65
+	 * soft reset -> shifted image. Panel VDD/backlight stay off until the
+	 * LVDS link is valid, so this does not show garbage on the panel.
 	 */
 	stm32_ltdc_set_mode(priv, &timings);
 	stm32_ltdc_set_layer1(priv, uc_plat->base);
+	stm32_ltdc_enable(priv);
 
 	uc_priv->xsize = timings.hactive.typ;
 	uc_priv->ysize = timings.vactive.typ;
@@ -452,9 +457,6 @@ static int stm32_ltdc_probe(struct udevice *dev)
 			return ret;
 		}
 	}
-
-	stm32_ltdc_enable(priv);
-	printf("stm32_ltdc: enabled after panel/bridge ready\n");
 
 	video_set_flush_dcache(dev, true);
 
