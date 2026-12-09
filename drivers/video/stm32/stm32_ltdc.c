@@ -14,6 +14,7 @@
 #include <reset.h>
 #include <video.h>
 #include <video_bridge.h>
+#include <cpu_func.h>
 #include <asm/io.h>
 #include <asm/arch/gpio.h>
 #include <dm/device-internal.h>
@@ -436,6 +437,15 @@ static int stm32_ltdc_probe(struct udevice *dev)
 	 * LVDS link is valid, so this does not show garbage on the panel.
 	 */
 	stm32_ltdc_set_mode(priv, &timings);
+	/*
+	 * Noccarc: the framebuffer is uninitialised DDR at this point (video
+	 * uclass clears it only after probe). LTDC streams it from now on, so
+	 * start from black to avoid a frame of garbage on the panel.
+	 */
+	memset((void *)uc_plat->base, 0, uc_plat->size);
+	flush_dcache_range(uc_plat->base,
+			   ALIGN(uc_plat->base + uc_plat->size,
+				 CONFIG_SYS_CACHELINE_SIZE));
 	stm32_ltdc_set_layer1(priv, uc_plat->base);
 	stm32_ltdc_enable(priv);
 
