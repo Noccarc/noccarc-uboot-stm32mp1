@@ -437,6 +437,13 @@ static int stm32_ltdc_probe(struct udevice *dev)
 	uc_priv->xsize = timings.hactive.typ;
 	uc_priv->ysize = timings.vactive.typ;
 	uc_priv->bpix = priv->l2bpp;
+	/*
+	 * Noccarc: panel is landscape 1024x768 but the V730i chassis is
+	 * portrait. Linux weston.ini uses transform=270 on DSI-1; match that
+	 * so vidconsole text is upright. Boot splash.bmp is pre-baked for the
+	 * same mount (see meta-noccarc u-boot-stm32mp-splash).
+	 */
+	uc_priv->rot = 3;
 
 	if (!bridge) {
 		ret = panel_enable_backlight(panel);
