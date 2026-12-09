@@ -377,7 +377,7 @@
 		ret1 = sn65_wr(dev1, REG_LVDS_FMT, 0x78);
 		if (ret1)
 			return ret1;
-		ret1 = sn65_wr(dev1, REG_LVDS_VCOM, 0x00);
+		ret1 = sn65_wr(dev1, REG_LVDS_VCOM, REG_LVDS_VCOM_CHA_LVDS_VOD_SWING(2)); /* VOD swing 10b, was 00b (lowest) */
 		if (ret1)
 			return ret1;
 		ret1 = sn65_wr(dev1, REG_LVDS_LANE, 0x00);
