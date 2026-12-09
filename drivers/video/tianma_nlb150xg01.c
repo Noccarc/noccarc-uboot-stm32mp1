@@ -360,7 +360,7 @@
 		 * DSI byte clock / 6 = pixel clock (24bpp, 2 lanes, single link).
 		 */
 		ret1 = sn65_wr(dev1, REG_RC_DSI_CLK,
-			       REG_RC_DSI_CLK_DSI_CLK_DIVIDER(5));
+			       REG_RC_DSI_CLK_DSI_CLK_DIVIDER(7));
 		if (ret1)
 			return ret1;
 		ret1 = sn65_wr(dev1, REG_RC_PLL_EN, 0x00);
